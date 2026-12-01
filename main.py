@@ -6,6 +6,7 @@ import qrcode
 import asyncio
 import traceback
 import threading
+from urllib.parse import quote
 from flask import Flask
 
 from pyrogram import Client, filters
@@ -73,6 +74,7 @@ async def send_menu(m, uid):
 # ══════════════════ /start ══════════════════
 @app.on_message(filters.command("start"))
 async def start_cmd(c, m: Message):
+    STATES.pop(m.from_user.id, None)  # purana state clear!
     db.get_user(m.from_user.id)
     await send_menu(m, m.from_user.id)
 
@@ -80,6 +82,7 @@ async def start_cmd(c, m: Message):
 # ══════════════════ MENU BUTTONS ══════════════════
 @app.on_callback_query(filters.regex("^gomenu$"))
 async def go_menu(c, q):
+    STATES.pop(q.from_user.id, None)
     await q.message.delete()
     await send_menu(q.message, q.from_user.id)
     await q.answer()
@@ -87,8 +90,7 @@ async def go_menu(c, q):
 
 @app.on_callback_query(filters.regex("^getid$"))
 async def get_id(c, q):
-    if q.message.reply_to_message:
-        await q.message.reply_to_message.reply(f"🆔 ID: `{q.from_user.id}`")
+    await q.message.reply(f"🆔 Your ID: `{q.from_user.id}`")
     await q.answer()
 
 
@@ -116,7 +118,8 @@ async def ask_login(m):
     await m.reply(
         "🔐 **LOGIN — Step 1/3**\n\n"
         "📱 Apna **mobile number** bhejo:\n"
-        "Example: `+919876543210`",
+        "Example: `+919876543210` ya `919876543210`\n\n"
+        "✅ Dono format chalega!",
         reply_markup=back_kb(),
     )
     STATES[m.from_user.id] = {"step": "phone"}
@@ -143,21 +146,33 @@ async def logout_cmd(c, m):
 
 async def handle_phone(m):
     uid = m.from_user.id
-    phone = m.text.strip()
+    # ✅ FIX: number ko clean karo — spaces hatao, + khud laga do
+    phone = m.text.strip().replace(" ", "").replace("-", "")
+    if not phone.startswith("+"):
+        phone = "+" + phone
+    # validate: + ke baad 10-14 digits
     if not re.match(r"^\+\d{10,14}$", phone):
-        return await m.reply("❌ Invalid number! Format: `+919876543210`")
+        return await m.reply(
+            "❌ **Invalid number!**\n\n"
+            "Sahi format me bhejo:\n"
+            "`+919876543210` ya `919876543210`\n\n"
+            "⚠️ Sirf numbers hone chahiye!"
+        )
+    msg = await m.reply("⏳ Code bhej rahe hain...")
     try:
         client = Client(f"login_{uid}", API_ID, API_HASH, in_memory=True)
         await client.connect()
         sent = await client.send_code(phone)
     except Exception as e:
-        return await m.reply(f"❌ Error: `{e}`\n\nDobara /login karo")
+        STATES.pop(uid, None)
+        return await msg.edit_text(f"❌ Error: `{e}`\n\nDobara /login karo")
     LOGIN[uid] = {"client": client, "phone": phone, "hash": sent.phone_code_hash}
     STATES[uid] = {"step": "code"}
-    await m.reply(
+    await msg.edit_text(
         "🔐 **LOGIN — Step 2/3**\n\n"
-        "✅ Telegram ne code bheja!\n"
-        "📩 **Verification code** bhejo:"
+        "✅ Telegram ne code bheja hai!\n"
+        "📩 **Verification code** bhejo:\n"
+        "(Telegram app me aaya hoga)"
     )
 
 
@@ -165,20 +180,25 @@ async def handle_code(m):
     uid = m.from_user.id
     data = LOGIN.get(uid)
     if not data:
-        return await m.reply("⚠️ Pehle /login karo.")
+        STATES.pop(uid, None)
+        return await m.reply("⚠️ Session gayab! Pehle /login karo.")
+    code = m.text.strip().replace(" ", "")  # spaces hata do
+    if not code.isdigit():
+        return await m.reply("❌ Sirf **numbers** bhejo! Telegram app wala code:")
     try:
-        await data["client"].sign_in(data["phone"], data["hash"], m.text.strip())
+        await data["client"].sign_in(data["phone"], data["hash"], code)
     except (PhoneCodeInvalid, PhoneCodeExpired) as e:
-        return await m.reply(f"❌ {e.__class__.__name__} — Dobara /login karo")
+        STATES.pop(uid, None)
+        return await m.reply(f"❌ Code galat/expired! Dobara /login karo")
     except SessionPasswordNeeded:
         STATES[uid] = {"step": "password"}
         return await m.reply(
             "🔐 **LOGIN — Step 3/3**\n\n"
-            "🔒 2FA enabled hai!\n🔑 **Cloud password** bhejo:"
+            "🔒 2FA enabled hai!\n🔑 Apna **cloud password** bhejo:"
         )
     except Exception as e:
         STATES.pop(uid, None)
-        return await m.reply(f"❌ Error: `{e}`")
+        return await m.reply(f"❌ Error: `{e}`\n\nDobara /login karo")
     await finish_login(m, uid)
 
 
@@ -186,6 +206,7 @@ async def handle_password(m):
     uid = m.from_user.id
     data = LOGIN.get(uid)
     if not data:
+        STATES.pop(uid, None)
         return await m.reply("⚠️ Pehle /login karo.")
     try:
         await data["client"].check_password(m.text.strip())
@@ -197,6 +218,8 @@ async def handle_password(m):
 async def finish_login(m, uid):
     data = LOGIN.pop(uid, None)
     STATES.pop(uid, None)
+    if not data:
+        return
     try:
         session_str = await data["client"].export_session_string()
         await data["client"].disconnect()
@@ -216,8 +239,8 @@ async def ask_dest(m):
         "🎯 **DESTINATION SETUP**\n\n"
         "📍 Channel/group **ID** bhejo:\n"
         "Format: `-1001234567890`\n\n"
-        "💡 Ya `mine` likho — **Saved Messages**\n\n"
-        "ℹ️ Bot ko channel me admin banake `/id` bhejo",
+        "💡 Ya `mine` likho — **Saved Messages** me aayega\n\n"
+        "ℹ️ ID kaise mile? Bot ko channel me add karo aur `/id` bhejo",
         reply_markup=back_kb(),
     )
     STATES[m.from_user.id] = {"step": "dest"}
@@ -331,27 +354,51 @@ async def buy_cmd(c, m):
 async def plan_selected(c, q):
     key = q.data.split("_")[1]
     p = PLANS[key]
-    upi_link = f"upi://pay?pa={UPI_ID}&pn={UPI_NAME}&am={p['price']}&cu=INR"
-    img = qrcode.make(upi_link)
-    bio = io.BytesIO()
-    img.save(bio, "PNG")
-    bio.seek(0)
-    bio.name = "qr.png"
-    per_day = f"\n💡 Only ₹{round(p['price']/p['days'],1)}/day!" if key == "30d" else ""
-    await q.message.reply_photo(
-        bio,
-        caption=(
+    # ✅ FIX: UPI link properly encode
+    upi_link = (
+        f"upi://pay?pa={quote(UPI_ID)}&pn={quote(UPI_NAME)}"
+        f"&am={p['price']}&cu=INR"
+    )
+    try:
+        img = qrcode.make(upi_link)
+        bio = io.BytesIO()
+        img.save(bio, "PNG")
+        bio.seek(0)
+        bio.name = "qr.png"
+        per_day = f"\n💡 Only ₹{round(p['price']/p['days'],1)}/day!" if key == "30d" else ""
+        caption = (
             "🧾 **ORDER SUMMARY**\n"
             f"📦 Plan: {p['emoji']} **{p['label']}**\n"
             f"💰 Price: **₹{p['price']}**{per_day}\n\n"
             f"💳 **UPI ID:** `{UPI_ID}`\n"
             f"👤 Name: `{UPI_NAME}`\n\n"
             "1️⃣ QR scan karo / UPI pay karo\n"
+            "2️⃣ **Payment screenshot** yahan bhejo\n"
+            "3️⃣ Admin approve karega ✅"
+        )
+        kb = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📸 Screenshot Bhejna Hai?", callback_data=f"paysent_{key}")],
+            [InlineKeyboardButton("🔙 Back to Plans", callback_data="buy")],
+        ])
+        await q.message.reply_photo(bio, caption=caption, reply_markup=kb)
+    except Exception as e:
+        # QR fail ho jaye to text me bhejo — bot kabhi fail nahi hoga
+        await q.message.reply(
+            "🧾 **ORDER SUMMARY**\n"
+            f"📦 Plan: {p['emoji']} **{p['label']}**\n"
+            f"💰 Price: **₹{p['price']}**\n\n"
+            f"💳 **UPI ID:** `{UPI_ID}`\n"
+            f"👤 Name: `{UPI_NAME}`\n\n"
+            "1️⃣ UPI app se pay karo\n"
             "2️⃣ **Screenshot** bhejo\n"
-            "3️⃣ Admin approve ✅"
-        ),
-        reply_markup=payment_kb(key, p["price"]),
-    )
+            "3️⃣ Admin approve ✅",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📸 Screenshot Bhejna Hai?", callback_data=f"paysent_{key}")],
+                [InlineKeyboardButton("🔙 Back to Plans", callback_data="buy")],
+            ])
+        )
+    # ✅ FIX: state yahin set kar do — screenshot seedha accept hoga
+    STATES[q.from_user.id] = {"step": "screenshot", "plan": key}
     await q.answer()
 
 
@@ -363,25 +410,37 @@ async def paysent_cb(c, q):
     await q.answer()
 
 
+@app.on_message(filters.command("proof"))
+async def proof_cmd(c, m):
+    await m.reply("📸 Ab **payment screenshot** bhejo (photo) 👇")
+    STATES[m.from_user.id] = {"step": "screenshot", "plan": "1d"}
+
+
 @app.on_message(filters.private & filters.photo)
 async def on_screenshot(c, m: Message):
     uid = m.from_user.id
     state = STATES.get(uid, {})
     if state.get("step") != "screenshot":
-        return
+        # ✅ FIX: agar bina state ke bhi photo aaye to payment maan lo
+        state = {"step": "screenshot", "plan": "1d"}
     key = state.get("plan", "1d")
+    if key not in PLANS:
+        key = "1d"
     plan = PLANS[key]
-    await m.reply("✅ **Screenshot received!**\n⏳ Admin approval k wait karo...")
-    await m.copy(ADMIN_ID, caption=(
-        f"💰 **NEW PAYMENT CLAIM**\n"
-        f"👤 {m.from_user.first_name} | ID: `{uid}`\n"
-        f"📦 Plan: {plan['label']} (₹{plan['price']})"
-    ))
-    await c.send_message(
-        ADMIN_ID,
-        "⚡ Approve karo (correct plan select karo):",
-        reply_markup=admin_approve_kb(uid, m.id)
-    )
+    await m.reply("✅ **Screenshot received!**\n⏳ Admin approval ka wait karo...")
+    try:
+        await m.copy(ADMIN_ID, caption=(
+            f"💰 **NEW PAYMENT CLAIM**\n"
+            f"👤 {m.from_user.first_name} | ID: `{uid}`\n"
+            f"📦 Plan: {plan['label']} (₹{plan['price']})"
+        ))
+        await c.send_message(
+            ADMIN_ID,
+            "⚡ Approve karo (correct plan select karo):",
+            reply_markup=admin_approve_kb(uid, m.id)
+        )
+    except Exception as e:
+        await m.reply(f"⚠️ Admin ko bhejne me error: `{e}`")
     STATES.pop(uid, None)
 
 
@@ -390,7 +449,10 @@ async def approve_pay(c, q):
     if q.from_user.id != ADMIN_ID:
         return await q.answer("Admin only!", show_alert=True)
     parts = q.data.split("_")
-    uid, plan_key = int(parts[1]), parts[2]
+    uid = int(parts[1])
+    plan_key = parts[2]
+    if plan_key not in PLANS:
+        return await q.answer("Plan invalid!", show_alert=True)
     plan = PLANS[plan_key]
     db.add_premium_days(uid, plan["days"])
     try:
@@ -403,7 +465,7 @@ async def approve_pay(c, q):
     except Exception:
         pass
     await q.message.edit_text(f"✅ **APPROVED** — {plan['label']} for `{uid}`")
-    await q.answer()
+    await q.answer("Approved!")
 
 
 @app.on_callback_query(filters.regex(r"^rjct_(\d+)_(\d+)$"))
@@ -416,7 +478,7 @@ async def reject_pay(c, q):
     except Exception:
         pass
     await q.message.edit_text("❌ REJECTED")
-    await q.answer()
+    await q.answer("Rejected!")
 
 
 # ══════════════════ MY PLAN ══════════════════
@@ -589,6 +651,9 @@ async def start_transfer(m: Message):
 # ══════════════════ TEXT ROUTER ══════════════════
 @app.on_message(filters.private & filters.text, group=1)
 async def text_router(c, m: Message):
+    # commands ko router me handle mat karo
+    if m.text and m.text.startswith("/"):
+        return
     uid = m.from_user.id
     state = STATES.get(uid)
     if not state:
@@ -604,6 +669,7 @@ async def text_router(c, m: Message):
     elif step == "dest":
         await handle_dest(m)
     elif step == "source":
+        STATES.pop(uid, None)
         await start_transfer(m)
     elif step and step.startswith("set_"):
         field = step[4:]
@@ -633,8 +699,7 @@ def run_web():
     web.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
 
 
-print("🚀 SRC EXTRACTOR BOT RUNNING!")
-
 if __name__ == "__main__":
     threading.Thread(target=run_web, daemon=True).start()
+    print("🚀 SRC EXTRACTOR BOT RUNNING!")
     app.run()
