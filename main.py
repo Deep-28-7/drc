@@ -1,9 +1,12 @@
 import re
 import io
+import os
 import time
 import qrcode
 import asyncio
 import traceback
+import threading
+from flask import Flask
 
 from pyrogram import Client, filters
 from pyrogram.errors import (
@@ -617,5 +620,21 @@ async def reset_cmd(c, m):
     await m.reply("♻️ **Settings reset!**")
 
 
+# ══════════════════ FLASK WEB SERVER (Render port fix) ══════════════════
+web = Flask(__name__)
+
+
+@web.route("/")
+def home():
+    return "🤖 SRC EXTRACTOR Bot is RUNNING!"
+
+
+def run_web():
+    web.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
+
+
 print("🚀 SRC EXTRACTOR BOT RUNNING!")
-app.run()
+
+if __name__ == "__main__":
+    threading.Thread(target=run_web, daemon=True).start()
+    app.run()
