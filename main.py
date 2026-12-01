@@ -32,7 +32,7 @@ app = Client("src_extractor", api_id=API_ID, api_hash=API_HASH,
 STATES = {}
 LOGIN = {}
 STOP_FLAGS = {}
-ACTIVE_TRANSFERS = {}   # ek user = ek transfer at a time
+ACTIVE_TRANSFERS = {}
 
 WELCOME = (
     "✨ **{name}** ✨\n\n"
@@ -219,7 +219,7 @@ async def finish_login(m, uid):
         session_str = await data["client"].export_session_string()
         await data["client"].disconnect()
     except Exception as e:
-        return await m.reply(f"❌ Error: `{e}`)
+        return await m.reply(f"❌ Error: `{e}`")
     db.set_value(uid, "session_string", session_str)
     await m.reply(
         "🎉 **LOGIN SUCCESS!**\n\n✅ Account connect ho gaya!\n"
@@ -253,7 +253,8 @@ async def setch_cmd(c, m):
 
 @app.on_message(filters.command("id"))
 async def id_cmd(c, m):
-    await m.reply(f"🆔 Your ID: `{m.from_user.id}`\n💬 Chat ID: `{m.chat.id}`")
+    user_id = m.from_user.id if m.from_user else "❌ (Channel)"
+    await m.reply(f"🆔 Your ID: `{user_id}`\n💬 Chat ID: `{m.chat.id}`")
 
 
 async def handle_dest(m):
@@ -516,9 +517,11 @@ async def startfwd_cb(c, q):
 async def stop_cmd(c, m):
     uid = m.from_user.id
     if ACTIVE_TRANSFERS.get(uid):
+        STOP_FLAGS[uid] = True
         await m.reply("🛑 **Rok raha hoon...** transfer turant rukega!")
     else:
-        await m.reply(" ℹ️ Koi active transfer nahi hai.")
+        STOP_FLAGS.pop(uid, None)
+        await m.reply("ℹ️ Koi active transfer nahi hai.")
 
 
 def build_caption(original, u):
@@ -558,7 +561,6 @@ async def start_transfer(m: Message):
         count = remaining_free
         await m.reply(f"⚠️ Free limit! Sirf **{count}** transfer honge.")
 
-    # Link parse
     try:
         if "/c/" in link:
             p = link.split("/c/")[1].split("/")
@@ -589,12 +591,8 @@ async def start_transfer(m: Message):
     try:
         await user.start()
 
-        # Ek ek message uthao — download karke upload karo
         for i in range(start_id, max(0, start_id - count), -1):
-            # STOP check
-            stop_flag = STOP_FLAGS.get(uid)
-            if stop_flag:
-                await asyncio.sleep(0.5)
+            if STOP_FLAGS.get(uid):
                 break
 
             try:
@@ -603,7 +601,6 @@ async def start_transfer(m: Message):
                 failed += 1
                 continue
 
-            # Sirf media files lo
             if msg_obj.empty or msg_obj.service or not (
                 msg_obj.video or msg_obj.document or msg_obj.photo or msg_obj.audio
             ):
@@ -613,10 +610,12 @@ async def start_transfer(m: Message):
 
             # ✅ METHOD 1: Try copy (fast)
             ok = False
-            for attempt in range(2):  # 2 try
+            for attempt in range(2):
                 try:
-                    await user.copy_message(dest, chat_id, i,
-                                            caption=caption) if caption else await user.copy_message(dest, chat_id, i)
+                    if caption:
+                        await user.copy_message(dest, chat_id, i, caption=caption)
+                    else:
+                        await user.copy_message(dest, chat_id, i)
                     ok = True
                     break
                 except FloodWait as e:
@@ -626,19 +625,24 @@ async def start_transfer(m: Message):
                 except Exception:
                     break
 
-            # ✅ METHOD 2: Copy fail → DOWNLOAD + UPLOAD (restricted content bypass)
+            # ✅ METHOD 2: Copy fail → DOWNLOAD + UPLOAD
             if not ok:
                 try:
                     file_path = await user.download_media(msg_obj, in_memory=True)
-                    if caption:
-                        await user.send_document(
-                            dest, file_path,
-                            caption=caption,
-                            file_name=getattr(msg_obj.document or msg_obj.video, 'file_name', None) or f"file_{i}"
-                        ) if (msg_obj.document or msg_obj.video) else await user.send_photo(dest, file_path, caption=caption)
-                    else:
-                        await user.send_document(dest, file_path) if (msg_obj.document or msg_obj.video) else await user.send_photo(dest, file_path)
-                    ok = True
+                    if file_path:
+                        file_name = None
+                        if msg_obj.document:
+                            file_name = msg_obj.document.file_name
+                        elif msg_obj.video:
+                            file_name = msg_obj.video.file_name
+                        if msg_obj.photo:
+                            await user.send_photo(dest, file_path, caption=caption)
+                        else:
+                            await user.send_document(
+                                dest, file_path, caption=caption,
+                                file_name=file_name or f"file_{i}"
+                            )
+                        ok = True
                 except FloodWait as e:
                     await asyncio.sleep(e.value + 1)
                 except Exception:
@@ -649,7 +653,6 @@ async def start_transfer(m: Message):
             else:
                 failed += 1
 
-            # Progress update (har 3 sec)
             if time.time() - last_edit > 3:
                 last_edit = time.time()
                 try:
@@ -665,8 +668,7 @@ async def start_transfer(m: Message):
             await asyncio.sleep(0 if premium else FORWARD_DELAY)
 
     except Exception as e:
-        error_detail = str(e)
-        await m.reply(f"❌ **Transfer Error:**\n`{error_detail[:300]}`")
+        await m.reply(f"❌ **Transfer Error:**\n`{str(e)[:300]}`")
         traceback.print_exc()
     finally:
         try:
@@ -689,11 +691,7 @@ async def start_transfer(m: Message):
         STOP_FLAGS.pop(uid, None)
         ACTIVE_TRANSFERS.pop(uid, None)
 
-        # ✅ Dobara START dabaane ki zarurat nahi — menu wapas bhejo
-        await m.reply(
-            "👇 **Main Menu:**",
-            reply_markup=main_menu_kb()
-        )
+        await m.reply("👇 **Main Menu:**", reply_markup=main_menu_kb())
 
 
 # ══════════════════ TEXT ROUTER ══════════════════
