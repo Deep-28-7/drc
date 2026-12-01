@@ -32,6 +32,7 @@ app = Client("src_extractor", api_id=API_ID, api_hash=API_HASH,
 STATES = {}
 LOGIN = {}
 STOP_FLAGS = {}
+ACTIVE_TRANSFERS = {}   # ek user = ek transfer at a time
 
 WELCOME = (
     "✨ **{name}** ✨\n\n"
@@ -74,12 +75,12 @@ async def send_menu(m, uid):
 # ══════════════════ /start ══════════════════
 @app.on_message(filters.command("start"))
 async def start_cmd(c, m: Message):
-    STATES.pop(m.from_user.id, None)  # purana state clear!
+    STATES.pop(m.from_user.id, None)
+    ACTIVE_TRANSFERS.pop(m.from_user.id, None)
     db.get_user(m.from_user.id)
     await send_menu(m, m.from_user.id)
 
 
-# ══════════════════ MENU BUTTONS ══════════════════
 @app.on_callback_query(filters.regex("^gomenu$"))
 async def go_menu(c, q):
     STATES.pop(q.from_user.id, None)
@@ -108,7 +109,8 @@ async def help_menu(c, q):
         "`/id` — Telegram ID\n"
         "`/logout` — Session disconnect\n"
         "`/reset` — Settings reset\n\n"
-        "📤 **Fast Start:** Login → SetChannel → Start Forwarding!"
+        "📤 **Fast Start:** Login → SetChannel → Start Forwarding!\n\n"
+        "✅ **Restricted content bhi chalega** — download+upload karke!"
     )
     await q.answer()
 
@@ -146,17 +148,12 @@ async def logout_cmd(c, m):
 
 async def handle_phone(m):
     uid = m.from_user.id
-    # ✅ FIX: number ko clean karo — spaces hatao, + khud laga do
     phone = m.text.strip().replace(" ", "").replace("-", "")
     if not phone.startswith("+"):
         phone = "+" + phone
-    # validate: + ke baad 10-14 digits
     if not re.match(r"^\+\d{10,14}$", phone):
         return await m.reply(
-            "❌ **Invalid number!**\n\n"
-            "Sahi format me bhejo:\n"
-            "`+919876543210` ya `919876543210`\n\n"
-            "⚠️ Sirf numbers hone chahiye!"
+            "❌ **Invalid number!**\n\nSahi format me bhejo:\n`+919876543210` ya `919876543210`"
         )
     msg = await m.reply("⏳ Code bhej rahe hain...")
     try:
@@ -171,8 +168,7 @@ async def handle_phone(m):
     await msg.edit_text(
         "🔐 **LOGIN — Step 2/3**\n\n"
         "✅ Telegram ne code bheja hai!\n"
-        "📩 **Verification code** bhejo:\n"
-        "(Telegram app me aaya hoga)"
+        "📩 **Verification code** bhejo:"
     )
 
 
@@ -182,19 +178,18 @@ async def handle_code(m):
     if not data:
         STATES.pop(uid, None)
         return await m.reply("⚠️ Session gayab! Pehle /login karo.")
-    code = m.text.strip().replace(" ", "")  # spaces hata do
+    code = m.text.strip().replace(" ", "")
     if not code.isdigit():
         return await m.reply("❌ Sirf **numbers** bhejo! Telegram app wala code:")
     try:
         await data["client"].sign_in(data["phone"], data["hash"], code)
-    except (PhoneCodeInvalid, PhoneCodeExpired) as e:
+    except (PhoneCodeInvalid, PhoneCodeExpired):
         STATES.pop(uid, None)
-        return await m.reply(f"❌ Code galat/expired! Dobara /login karo")
+        return await m.reply("❌ Code galat/expired! Dobara /login karo")
     except SessionPasswordNeeded:
         STATES[uid] = {"step": "password"}
         return await m.reply(
-            "🔐 **LOGIN — Step 3/3**\n\n"
-            "🔒 2FA enabled hai!\n🔑 Apna **cloud password** bhejo:"
+            "🔐 **LOGIN — Step 3/3**\n\n🔒 2FA enabled hai!\n🔑 Apna **cloud password** bhejo:"
         )
     except Exception as e:
         STATES.pop(uid, None)
@@ -224,12 +219,12 @@ async def finish_login(m, uid):
         session_str = await data["client"].export_session_string()
         await data["client"].disconnect()
     except Exception as e:
-        return await m.reply(f"❌ Error: `{e}`")
+        return await m.reply(f"❌ Error: `{e}`)
     db.set_value(uid, "session_string", session_str)
     await m.reply(
-        "🎉 **LOGIN SUCCESS!**\n\n"
-        "✅ Account connect ho gaya!\n"
-        "➡️ Ab **Set Channel** dabao!"
+        "🎉 **LOGIN SUCCESS!**\n\n✅ Account connect ho gaya!\n"
+        "➡️ Ab **Set Channel** dabao!",
+        reply_markup=main_menu_kb(),
     )
 
 
@@ -239,8 +234,7 @@ async def ask_dest(m):
         "🎯 **DESTINATION SETUP**\n\n"
         "📍 Channel/group **ID** bhejo:\n"
         "Format: `-1001234567890`\n\n"
-        "💡 Ya `mine` likho — **Saved Messages** me aayega\n\n"
-        "ℹ️ ID kaise mile? Bot ko channel me add karo aur `/id` bhejo",
+        "💡 Ya `mine` likho — **Saved Messages** me aayega",
         reply_markup=back_kb(),
     )
     STATES[m.from_user.id] = {"step": "dest"}
@@ -329,11 +323,8 @@ async def apply_setting(m, field, value):
 async def buy_cb(c, q):
     await q.message.edit_text(
         "🛒 **PREMIUM PLANS**\n\n"
-        "⚡ Unlimited Forwarding\n"
-        "🔁 Max Speed\n"
-        "🎬 Bulk Video Transfer\n"
-        "📝 Custom Rename\n\n"
-        "👇 Select plan:",
+        "⚡ Unlimited Forwarding\n🔁 Max Speed\n"
+        "🎬 Bulk Video Transfer\n📝 Custom Rename\n\n👇 Select plan:",
         reply_markup=plans_kb(),
     )
     await q.answer()
@@ -342,10 +333,7 @@ async def buy_cb(c, q):
 @app.on_message(filters.command("buy"))
 async def buy_cmd(c, m):
     await m.reply(
-        "🛒 **PREMIUM PLANS**\n\n"
-        "⚡ Unlimited Forwarding\n"
-        "🔁 Max Speed\n\n"
-        "👇 Select plan:",
+        "🛒 **PREMIUM PLANS**\n\n⚡ Unlimited Forwarding\n🔁 Max Speed\n\n👇 Select plan:",
         reply_markup=plans_kb(),
     )
 
@@ -354,11 +342,7 @@ async def buy_cmd(c, m):
 async def plan_selected(c, q):
     key = q.data.split("_")[1]
     p = PLANS[key]
-    # ✅ FIX: UPI link properly encode
-    upi_link = (
-        f"upi://pay?pa={quote(UPI_ID)}&pn={quote(UPI_NAME)}"
-        f"&am={p['price']}&cu=INR"
-    )
+    upi_link = f"upi://pay?pa={quote(UPI_ID)}&pn={quote(UPI_NAME)}&am={p['price']}&cu=INR"
     try:
         img = qrcode.make(upi_link)
         bio = io.BytesIO()
@@ -377,29 +361,23 @@ async def plan_selected(c, q):
             "3️⃣ Admin approve karega ✅"
         )
         kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton("📸 Screenshot Bhejna Hai?", callback_data=f"paysent_{key}")],
             [InlineKeyboardButton("🔙 Back to Plans", callback_data="buy")],
         ])
         await q.message.reply_photo(bio, caption=caption, reply_markup=kb)
-    except Exception as e:
-        # QR fail ho jaye to text me bhejo — bot kabhi fail nahi hoga
+    except Exception:
         await q.message.reply(
-            "🧾 **ORDER SUMMARY**\n"
+            f"🧾 **ORDER SUMMARY**\n"
             f"📦 Plan: {p['emoji']} **{p['label']}**\n"
             f"💰 Price: **₹{p['price']}**\n\n"
             f"💳 **UPI ID:** `{UPI_ID}`\n"
             f"👤 Name: `{UPI_NAME}`\n\n"
-            "1️⃣ UPI app se pay karo\n"
-            "2️⃣ **Screenshot** bhejo\n"
-            "3️⃣ Admin approve ✅",
+            "**Payment screenshot bhejo** — admin approve karega ✅",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📸 Screenshot Bhejna Hai?", callback_data=f"paysent_{key}")],
                 [InlineKeyboardButton("🔙 Back to Plans", callback_data="buy")],
             ])
         )
-    # ✅ FIX: state yahin set kar do — screenshot seedha accept hoga
     STATES[q.from_user.id] = {"step": "screenshot", "plan": key}
-    await q.answer()
+    await q.answer("Ab screenshot bhejo!")
 
 
 @app.on_callback_query(filters.regex(r"^paysent_(\w+)$"))
@@ -421,7 +399,6 @@ async def on_screenshot(c, m: Message):
     uid = m.from_user.id
     state = STATES.get(uid, {})
     if state.get("step") != "screenshot":
-        # ✅ FIX: agar bina state ke bhi photo aaye to payment maan lo
         state = {"step": "screenshot", "plan": "1d"}
     key = state.get("plan", "1d")
     if key not in PLANS:
@@ -435,8 +412,7 @@ async def on_screenshot(c, m: Message):
             f"📦 Plan: {plan['label']} (₹{plan['price']})"
         ))
         await c.send_message(
-            ADMIN_ID,
-            "⚡ Approve karo (correct plan select karo):",
+            ADMIN_ID, "⚡ Approve karo (correct plan select karo):",
             reply_markup=admin_approve_kb(uid, m.id)
         )
     except Exception as e:
@@ -458,8 +434,7 @@ async def approve_pay(c, q):
     try:
         await c.send_message(uid, (
             "🎉 **PREMIUM ACTIVE!**\n\n"
-            f"👑 Plan: {plan['label']}\n"
-            f"⏳ {plan['days']} days\n\n"
+            f"👑 Plan: {plan['label']}\n⏳ {plan['days']} days\n\n"
             "⚡ Unlimited forwarding unlocked!\n/start karo! 🚀"
         ))
     except Exception:
@@ -488,9 +463,7 @@ async def myplan_cb(c, q):
     u = db.get_user(uid)
     if db.is_premium(uid):
         await q.message.reply(
-            f"👑 **PREMIUM PLAN**\n\n"
-            f"⏳ Days Left: **{db.days_left(uid):.1f}**\n"
-            f"🔁 Limit: **Unlimited**"
+            f"👑 **PREMIUM PLAN**\n\n⏳ Days Left: **{db.days_left(uid):.1f}**\n🔁 Limit: **Unlimited**"
         )
     else:
         await q.message.reply(
@@ -508,12 +481,14 @@ async def myplan_cmd(c, m):
         await m.reply(f"🆓 **FREE** — {db.get_user(uid)[1]}/{FREE_LIMIT} used")
 
 
-# ══════════════════ FORWARDING ENGINE ══════════════════
+# ══════════════════ FORWARDING (DOWNLOAD+UPLOAD ENGINE) ══════════════════
 @app.on_callback_query(filters.regex("^startfwd$"))
 async def startfwd_cb(c, q):
     uid = q.from_user.id
     u = db.get_user(uid)
     await q.answer()
+    if ACTIVE_TRANSFERS.get(uid):
+        return await q.message.reply("⏳ Ek transfer already chal raha hai! Rokne ke liye `/stop`")
     if not db.is_premium(uid) and u[1] >= FREE_LIMIT:
         return await q.message.reply(
             f"🚫 **Quota khatam!** ({u[1]}/{FREE_LIMIT})\n🛒 Premium lo — ₹15 se!",
@@ -529,17 +504,21 @@ async def startfwd_cb(c, q):
         return
     await q.message.reply(
         "📤 **FORWARD SETUP**\n\n"
-        "Source ka **last message link + count** bhejo:\n"
-        "Example: `https://t.me/c/1234567890/500 50`\n\n"
-        "Public: `https://t.me/channelname/500 50`"
+        "Source ka **post link** bhejo + **kitne posts** chahiye:\n\n"
+        "🔒 Private channel:\n`https://t.me/c/1234567890/500 50`\n\n"
+        "🌐 Public channel:\n`https://t.me/channelname/500 50`\n\n"
+        "✅ Restricted content bhi chalega!\n*(500 number se peeche ke 50 messages)*"
     )
     STATES[uid] = {"step": "source"}
 
 
 @app.on_message(filters.command("stop"))
 async def stop_cmd(c, m):
-    STOP_FLAGS[m.from_user.id] = True
-    await m.reply("🛑 **STOP** — Transfer rok diya!")
+    uid = m.from_user.id
+    if ACTIVE_TRANSFERS.get(uid):
+        await m.reply("🛑 **Rok raha hoon...** transfer turant rukega!")
+    else:
+        await m.reply(" ℹ️ Koi active transfer nahi hai.")
 
 
 def build_caption(original, u):
@@ -574,11 +553,12 @@ async def start_transfer(m: Message):
         return await m.reply("❌ Format: `https://t.me/c/1234567890/500 50`")
 
     if not premium and count > remaining_free:
+        if remaining_free <= 0:
+            return await m.reply("🚫 Quota over! /buy 🛒")
         count = remaining_free
-        if count <= 0:
-            return await m.reply(f"🚫 Quota over! /buy 🛒")
         await m.reply(f"⚠️ Free limit! Sirf **{count}** transfer honge.")
 
+    # Link parse
     try:
         if "/c/" in link:
             p = link.split("/c/")[1].split("/")
@@ -591,67 +571,134 @@ async def start_transfer(m: Message):
     except (ValueError, IndexError):
         return await m.reply("❌ Link galat! Example: `https://t.me/c/1234567890/500`")
 
+    if start_id <= 0:
+        return await m.reply("❌ Link me post number missing! Example: `https://t.me/c/1234567890/500`")
+
     dest = u[4]
     status = await m.reply(
-        f"⏳ **TRANSFER STARTED**\n📦 {count} msgs | {'MAX ⚡' if premium else 'Normal 🆓'}"
+        "⏳ **TRANSFER STARTED**\n"
+        f"📦 {count} msgs | {'MAX ⚡' if premium else 'Normal 🆓'}\n\n"
+        "🔄 Restricted content: Download → Upload mode ✅"
     )
 
-    STOP_FLAGS[uid] = False
-    user = Client(f"user_{uid}", API_ID, API_HASH, session_string=u[3], in_memory=True)
+    ACTIVE_TRANSFERS[uid] = True
+    user = Client(f"u_{uid}", API_ID, API_HASH, session_string=u[3], in_memory=True)
     success, failed = 0, 0
+    last_edit = 0
 
     try:
         await user.start()
-        for i in range(start_id, start_id - count, -1):
-            if STOP_FLAGS.get(uid):
+
+        # Ek ek message uthao — download karke upload karo
+        for i in range(start_id, max(0, start_id - count), -1):
+            # STOP check
+            stop_flag = STOP_FLAGS.get(uid)
+            if stop_flag:
+                await asyncio.sleep(0.5)
                 break
+
             try:
                 msg_obj = await user.get_messages(chat_id, i)
-                if msg_obj.empty or msg_obj.service:
-                    continue
-                if not (msg_obj.video or msg_obj.document or msg_obj.photo or msg_obj.audio):
-                    continue
-                caption = build_caption(msg_obj.caption, u)
-                if caption:
-                    await user.copy_message(dest, chat_id, i, caption=caption)
-                else:
-                    await user.copy_message(dest, chat_id, i)
-                success += 1
-                if success % 5 == 0:
-                    try:
-                        await status.edit_text(
-                            f"⏳ **TRANSFERRING**\n✅ {success}/{count} | ❌ {failed}\n🛑 Stop: /stop"
-                        )
-                    except Exception:
-                        pass
-                await asyncio.sleep(0 if premium else FORWARD_DELAY)
-            except FloodWait as e:
-                await asyncio.sleep(e.value + 1)
-                continue
-            except (RPCError, Exception):
+            except Exception:
                 failed += 1
                 continue
+
+            # Sirf media files lo
+            if msg_obj.empty or msg_obj.service or not (
+                msg_obj.video or msg_obj.document or msg_obj.photo or msg_obj.audio
+            ):
+                continue
+
+            caption = build_caption(msg_obj.caption, u)
+
+            # ✅ METHOD 1: Try copy (fast)
+            ok = False
+            for attempt in range(2):  # 2 try
+                try:
+                    await user.copy_message(dest, chat_id, i,
+                                            caption=caption) if caption else await user.copy_message(dest, chat_id, i)
+                    ok = True
+                    break
+                except FloodWait as e:
+                    await asyncio.sleep(e.value + 1)
+                except RPCError:
+                    await asyncio.sleep(1)
+                except Exception:
+                    break
+
+            # ✅ METHOD 2: Copy fail → DOWNLOAD + UPLOAD (restricted content bypass)
+            if not ok:
+                try:
+                    file_path = await user.download_media(msg_obj, in_memory=True)
+                    if caption:
+                        await user.send_document(
+                            dest, file_path,
+                            caption=caption,
+                            file_name=getattr(msg_obj.document or msg_obj.video, 'file_name', None) or f"file_{i}"
+                        ) if (msg_obj.document or msg_obj.video) else await user.send_photo(dest, file_path, caption=caption)
+                    else:
+                        await user.send_document(dest, file_path) if (msg_obj.document or msg_obj.video) else await user.send_photo(dest, file_path)
+                    ok = True
+                except FloodWait as e:
+                    await asyncio.sleep(e.value + 1)
+                except Exception:
+                    pass
+
+            if ok:
+                success += 1
+            else:
+                failed += 1
+
+            # Progress update (har 3 sec)
+            if time.time() - last_edit > 3:
+                last_edit = time.time()
+                try:
+                    await status.edit_text(
+                        f"⏳ **TRANSFERRING**\n"
+                        f"✅ Done: {success}/{count}\n"
+                        f"❌ Failed: {failed}\n\n"
+                        f"🛑 Stop: /stop"
+                    )
+                except Exception:
+                    pass
+
+            await asyncio.sleep(0 if premium else FORWARD_DELAY)
+
     except Exception as e:
-        await m.reply(f"❌ **Transfer Error:** `{e}`")
+        error_detail = str(e)
+        await m.reply(f"❌ **Transfer Error:**\n`{error_detail[:300]}`")
         traceback.print_exc()
     finally:
         try:
             await user.stop()
         except Exception:
             pass
+
         if not premium:
             db.add_usage(uid, success)
-        await status.edit_text(
-            f"✅ **TRANSFER DONE!**\n"
-            f"✅ Success: **{success}** | ❌ Failed: **{failed}**"
-        )
+
+        try:
+            await status.edit_text(
+                f"✅ **TRANSFER DONE!**\n\n"
+                f"✅ Success: **{success}**\n"
+                f"❌ Failed: **{failed}**"
+            )
+        except Exception:
+            pass
+
         STOP_FLAGS.pop(uid, None)
+        ACTIVE_TRANSFERS.pop(uid, None)
+
+        # ✅ Dobara START dabaane ki zarurat nahi — menu wapas bhejo
+        await m.reply(
+            "👇 **Main Menu:**",
+            reply_markup=main_menu_kb()
+        )
 
 
 # ══════════════════ TEXT ROUTER ══════════════════
 @app.on_message(filters.private & filters.text, group=1)
 async def text_router(c, m: Message):
-    # commands ko router me handle mat karo
     if m.text and m.text.startswith("/"):
         return
     uid = m.from_user.id
@@ -667,6 +714,7 @@ async def text_router(c, m: Message):
     elif step == "password":
         await handle_password(m)
     elif step == "dest":
+        STATES.pop(uid, None)
         await handle_dest(m)
     elif step == "source":
         STATES.pop(uid, None)
@@ -686,7 +734,7 @@ async def reset_cmd(c, m):
     await m.reply("♻️ **Settings reset!**")
 
 
-# ══════════════════ FLASK WEB SERVER (Render port fix) ══════════════════
+# ══════════════════ FLASK WEB SERVER (Render fix) ══════════════════
 web = Flask(__name__)
 
 
